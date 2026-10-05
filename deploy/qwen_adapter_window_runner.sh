@@ -7,12 +7,13 @@ mkdir -p "$LOG_DIR" "$RUN_DIR"
 
 QWEN_HEALTH_URL="${QWEN_HEALTH_URL:-http://127.0.0.1:5050/health}"
 WINDOW_STATE="$RUN_DIR/qwen_adapter_window.state"
-NODE_BIN="${NODE_BIN:-/opt/homebrew/bin/node}"
+NODE_BIN="${NODE_BIN:-/usr/local/bin/node}"
 
 SCOUT_ADAPTER_PATH="${SCOUT_ADAPTER_PATH:-/Users/mini/clawd/e3d/adapters_scout_v1}"
 HARVEST_ADAPTER_PATH="${HARVEST_ADAPTER_PATH:-/Users/mini/clawd/e3d/adapters_harvest_v1}"
 MAPS_ADAPTER_PATH="${MAPS_ADAPTER_PATH:-/Users/mini/clawd/e3d/adapters_maps_v1}"
 STORY_ADAPTER_PATH="${STORY_ADAPTER_PATH:-/Users/mini/clawd/e3d/adapters_story_v1}"
+CORP_REPO_PATH="${CORP_REPO_PATH:-/Users/mini/e3d-corp}"
 
 log() {
   printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*"
@@ -32,6 +33,18 @@ wait_for_qwen() {
 mark_key() {
   local phase="$1"
   date '+%Y%m%d%H'"-$phase"
+}
+
+# Finer-grained than mark_key's hourly bucket - for a check cheap enough to
+# run every loop tick (corp-fitsignal: near-instant when there's nothing new
+# to promote), so it doesn't need a whole dedicated window to get a
+# meaningfully faster cadence than once/hour.
+mark_key_bucket() {
+  local phase="$1" bucket_minutes="$2"
+  local now_min bucket
+  now_min=$((10#$(date '+%M')))
+  bucket=$(( now_min / bucket_minutes ))
+  date '+%Y%m%d%H'"-$phase-b$bucket"
 }
 
 already_ran() {
@@ -112,14 +125,68 @@ run_story_window() {
   log "window story end"
 }
 
+# e3d-corp's daily discovery pass (opportunity.prospect over its configured
+# research topics) - needs a real uninterrupted slot (observed ~20-25 min),
+# so it gets a dedicated once/day window like trading, pre-empting maps for
+# that one hour rather than competing with it.
+run_corp_discovery_window() {
+  local key
+  key="$(mark_key corp-discovery)"
+  if already_ran "$key"; then
+    return 0
+  fi
+  log "window corp-discovery start: e3d-corp futco discovery pass"
+  wait_for_qwen
+  (
+    cd "$CORP_REPO_PATH"
+    set -a
+    source .e3d-corp/instance/futco/futco.env
+    set +a
+    "$NODE_BIN" bin/e3d-corp run --instance futco
+  )
+  record_ran "$key"
+  log "window corp-discovery end"
+}
+
+# Deliberately NOT one of the exclusive windows above - this is cheap enough
+# to check every loop tick (it only reads the local event log; it makes an
+# actual Jev/LLM call only when there's a genuine new strong-fit oppscan
+# report to promote, which is rare at current lead volume). Checking every
+# ~15 min instead of waiting for a dedicated hourly slot gets real leads
+# into the Opportunity backlog faster, at effectively no added cost on the
+# far more common tick where there's nothing to do.
+run_corp_fitsignal_window() {
+  local key
+  key="$(mark_key_bucket corp-fitsignal 15)"
+  if already_ran "$key"; then
+    return 0
+  fi
+  (
+    cd "$CORP_REPO_PATH"
+    set -a
+    source .e3d-corp/instance/futco/futco.env
+    set +a
+    "$NODE_BIN" ops/reports/promoteOppscanFitSignals.js --instance futco
+  )
+  record_ran "$key"
+}
+
 log "qwen adapter window runner started"
 
 while true; do
+  run_corp_fitsignal_window || log "ERROR: corp fitsignal window failed"
+
   minute="$(date '+%M')"
   minute=$((10#$minute))
 
-  if (( minute < 16 )); then
+  hour="$(date '+%H')"
+  hour=$((10#$hour))
+  # Swing-hold desk: trade at most 4x/day (00, 06, 12, 18), not every hour.
+  if (( minute < 16 )) && (( hour % 6 == 0 )); then
     run_trading_window || log "ERROR: trading window failed"
+    sleep 60
+  elif (( hour == 7 )) && (( minute < 34 )); then
+    run_corp_discovery_window || log "ERROR: corp discovery window failed"
     sleep 60
   elif (( minute < 34 )); then
     run_maps_window || log "ERROR: maps window failed"
