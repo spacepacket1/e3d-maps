@@ -161,6 +161,10 @@ run_corp_fitsignal_window() {
   if already_ran "$key"; then
     return 0
   fi
+  # Only logged when it actually runs (past the already_ran check), not on
+  # every idle tick - this fires every ~60s, so logging unconditionally
+  # would flood the shared log with a line a second forever.
+  log "window corp-fitsignal start"
   (
     cd "$CORP_REPO_PATH"
     set -a
@@ -169,6 +173,7 @@ run_corp_fitsignal_window() {
     "$NODE_BIN" ops/reports/promoteOppscanFitSignals.js --instance futco
   )
   record_ran "$key"
+  log "window corp-fitsignal end"
 }
 
 log "qwen adapter window runner started"
