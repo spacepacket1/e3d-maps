@@ -117,8 +117,12 @@ run_story_window() {
     export LLM_PROVIDER=local
     export LOCAL_MODEL_URL="${LOCAL_MODEL_URL:-http://127.0.0.1:5050}"
     export STORY_ADAPTER_PATH
-    export STORY_ENRICH_LIMIT="${STORY_ENRICH_LIMIT:-5}"
-    export INTER_STORY_DELAY_MS="${INTER_STORY_DELAY_MS:-5000}"
+    # The window is ~24 min and enrichment takes ~15-20s/story, so 5 stories used
+    # under 10% of it (utilization measured from llm_server.err.log). Fresh stories
+    # were already current; the extra throughput burns down the ~427k-story backlog,
+    # highest-score first. Override via env if the ClickHouse mutations pile up.
+    export STORY_ENRICH_LIMIT="${STORY_ENRICH_LIMIT:-15}"
+    export INTER_STORY_DELAY_MS="${INTER_STORY_DELAY_MS:-2000}"
     "$NODE_BIN" storyEnrichAI.js --limit "$STORY_ENRICH_LIMIT"
   )
   record_ran "$key"
