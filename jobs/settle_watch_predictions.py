@@ -10,6 +10,7 @@ from clients.e3d_api_client import E3DAPIClient
 from jobs.compute_signal_utility_scores import ClickHouseReadClient, split_accuracy_by_exposure
 from jobs.score_pending_predictions import (
     OutcomeDecision,
+    _build_outcome_id,
     _list_stories_from_ch,
     score_prediction,
 )
@@ -175,12 +176,9 @@ def run(
     )
 
     current_time = _utcnow() if now is None else _to_utc(now)
-    predictions = _list_pending_watch_predictions(reader, limit=prediction_limit)
-    elapsed = [
-        prediction
-        for prediction in predictions
-        if _window_end(prediction) <= current_time
-    ]
+    elapsed = _select_unsettled_elapsed(
+        reader, limit=prediction_limit, current_time=current_time
+    )
     if not elapsed:
         return 0
 
@@ -248,6 +246,76 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0 if settled >= 0 else 1
 
 
+# ── idempotent selection ────────────────────────────────────────────────────────
+
+_SELECT_PAGE_SIZE = 500
+
+
+def outcome_id_for_prediction(prediction: WatchPrediction) -> str:
+    """The deterministic id ``settle_watch_prediction`` gives this prediction's outcome.
+
+    It is derived exactly as the scorer derives it (signal id + window-end epoch
+    of the scoring signal), so "already settled" can be decided from
+    ``PredictionOutcomes.id`` without a schema change. Two runs over the same
+    prediction therefore always agree on the id.
+    """
+    scoring_signal = NavigationSignal.model_construct(
+        id=prediction.source_signal_id,
+        time_horizon_hours=prediction.evaluation_window_hours,
+        created_at=prediction.created_at,
+    )
+    return _build_outcome_id(signal=scoring_signal)
+
+
+def _select_unsettled_elapsed(
+    reader: ClickHouseReadClient,
+    *,
+    limit: int,
+    current_time: datetime,
+) -> list[WatchPrediction]:
+    """Up to ``limit`` predictions whose window has closed and that have no outcome yet.
+
+    WatchPredictions.status is never updated after settlement (the table is
+    append-only), so ``status = 'pending'`` alone re-selects the same oldest rows
+    on every run. Settledness is therefore decided by whether an outcome with the
+    deterministic id already exists. Pages through pending rows so already-settled
+    ones cannot starve newer predictions.
+    """
+    selected: dict[str, WatchPrediction] = {}
+    offset = 0
+    while len(selected) < limit:
+        page = _list_pending_watch_predictions(
+            reader, limit=_SELECT_PAGE_SIZE, offset=offset
+        )
+        if not page:
+            break
+        offset += len(page)
+        elapsed = [p for p in page if _window_end(p) <= current_time]
+        ids = {outcome_id_for_prediction(p) for p in elapsed}
+        existing = _existing_outcome_ids(reader, ids)
+        for prediction in elapsed:
+            oid = outcome_id_for_prediction(prediction)
+            if oid in existing or oid in selected:
+                continue
+            selected[oid] = prediction
+            if len(selected) >= limit:
+                break
+        if len(page) < _SELECT_PAGE_SIZE:
+            break
+    return list(selected.values())
+
+
+def _existing_outcome_ids(reader: ClickHouseReadClient, ids: Iterable[str]) -> set[str]:
+    id_list = sorted(i for i in ids if i)
+    if not id_list:
+        return set()
+    in_clause = ", ".join(_sql_string(i) for i in id_list)
+    rows = reader.select(
+        f"SELECT DISTINCT id FROM PredictionOutcomes WHERE id IN ({in_clause}) FORMAT JSONEachRow"
+    )
+    return {str(row.get("id", "")) for row in rows}
+
+
 # ── ClickHouse reads + row normalization ────────────────────────────────────────
 
 
@@ -255,12 +323,13 @@ def _list_pending_watch_predictions(
     reader: ClickHouseReadClient,
     *,
     limit: int,
+    offset: int = 0,
 ) -> list[WatchPrediction]:
     rows = reader.select(
         "SELECT * FROM WatchPredictions "
         "WHERE status = 'pending' "
-        "ORDER BY created_at ASC "
-        f"LIMIT {max(0, limit)} FORMAT JSONEachRow"
+        "ORDER BY created_at ASC, id ASC "
+        f"LIMIT {max(0, limit)} OFFSET {max(0, offset)} FORMAT JSONEachRow"
     )
     return [_normalize_watch_prediction_row(row) for row in rows]
 
@@ -337,6 +406,7 @@ def _utcnow() -> datetime:
 __all__ = [
     "count_consumer_exposure",
     "settle_watch_prediction",
+    "outcome_id_for_prediction",
     "normalize_consumer_attestation_row",
     "run",
     "main",
