@@ -193,7 +193,7 @@ class WatchAgent(BaseAgent):
             direction=direction,
         )
         return WatchPrediction(
-            id=f"watchpred_{idempotency_key[:12]}",
+            id=self._prediction_id(idempotency_key, created_at),
             source_signal_id=source_signal_id,
             source_prediction_id=signal.get("source_prediction_id") or None,
             signal_type=signal_type,
@@ -251,6 +251,19 @@ class WatchAgent(BaseAgent):
             return confidence
         u = _clamp01(utility)
         return _clamp01(confidence * (0.5 + 0.5 * u))
+
+    @staticmethod
+    def _prediction_id(idempotency_key: str, created_at: datetime) -> str:
+        """Unique per prediction row.
+
+        The idempotency key ignores time, so the same signal re-predicted in a
+        later run shares it. Using it alone as the id made ids collide (10,580
+        rows had 30 distinct ids), pooling consumer attestations across rows.
+        Folding in created_at keeps one id per row; idempotency_key is unchanged.
+        """
+        ts = created_at if created_at.tzinfo else created_at.replace(tzinfo=UTC)
+        raw = f"{idempotency_key}|{ts.astimezone(UTC).isoformat()}"
+        return f"watchpred_{sha256(raw.encode('utf-8')).hexdigest()[:16]}"
 
     @staticmethod
     def _idempotency_key(

@@ -34,13 +34,17 @@ def count_consumer_exposure(
     """
     prediction_id = prediction.id or prediction.idempotency_key
     window_end_utc = _to_utc(window_end)
+    # Legacy rows share ids across repeated predictions of one signal, so only
+    # attestations inside [created_at, window_end] can belong to this prediction.
+    window_start_utc = _to_utc(prediction.created_at)
     count = 0
     for attestation in attestations:
         if (attestation.watch_prediction_id or "") != prediction_id:
             continue
         if not attestation.acted:
             continue
-        if _to_utc(attestation.created_at) <= window_end_utc:
+        attested_at = _to_utc(attestation.created_at)
+        if window_start_utc <= attested_at <= window_end_utc:
             count += 1
     return count
 

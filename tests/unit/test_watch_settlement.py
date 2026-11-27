@@ -226,3 +226,12 @@ def test_post_maps_outcome_route_returns_201_and_400():
     bad = post_maps_outcome(service, {"consumer_id": "agent"})  # missing required fields
     assert bad.status_code == 400
     assert bad.body["error"] == "invalid_attestation"
+
+
+def test_exposure_ignores_attestations_before_prediction_existed():
+    """Legacy rows share ids; an attestation from before this row was created
+    belongs to an earlier prediction and must not be pooled into this one."""
+    window_end = PRED_CREATED + timedelta(hours=24)
+    early = _attestation(consumer_id="early", created_at=(PRED_CREATED - timedelta(hours=5)).isoformat())
+    inside = _attestation(consumer_id="inside")
+    assert count_consumer_exposure(_prediction(), [early, inside], window_end=window_end) == 1

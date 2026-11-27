@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from agents.watch_agent import WATCH_SCHEMA_VERSION, WatchAgent, _clamp01
 from clients.qwen_client import QwenClient
@@ -186,3 +186,11 @@ def test_unknown_source_signal_type_is_skipped_not_crashed():
 
     assert result.prediction is None
     assert "unknown signal_type" in result.skipped_reason
+
+
+def test_prediction_id_is_unique_per_row_but_idempotency_key_is_stable():
+    agent = WatchAgent(qwen_client=StubQwenClient([VALID_MODEL_JSON, VALID_MODEL_JSON]))
+    first = agent.predict(_notable_signal(), now=NOW).prediction
+    later = agent.predict(_notable_signal(), now=NOW + timedelta(hours=1)).prediction
+    assert first.idempotency_key == later.idempotency_key
+    assert first.id != later.id
