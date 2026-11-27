@@ -17,8 +17,11 @@ def test_default_question_queue_tightens_cross_chain_coverage():
     queue = runner.load_question_queue()
     questions = {item.question for item in queue}
 
+    # The queue also carries disabled entries (e.g. reflexivity_agent); coverage
+    # is judged on the enabled ones.
+    enabled = [item for item in queue if item.enabled]
     assert len(queue) <= 34
-    assert len(queue) == 30
+    assert len(enabled) == 30
     assert "Where is capital likely moving over the next 24 hours?" not in questions
     assert "Which destinations are gaining probability?" not in questions
     assert (

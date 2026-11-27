@@ -233,6 +233,8 @@ def test_runner_once_dry_run_completes_with_sample_fallbacks():
         runner_settings=MapsRunnerSettings(
             use_sample_context=True,
             use_sample_responses=True,
+            # Production caps a cycle at 8 questions; lift it so every enabled one is exercised.
+            max_questions_per_cycle=30,
         ),
         clickhouse_client=ClickHouseClient(dry_run=True, output=io.StringIO()),
         adapter_manager=AdapterManager(adapter_name="base-v0"),
@@ -244,5 +246,6 @@ def test_runner_once_dry_run_completes_with_sample_fallbacks():
     assert result.invalid_questions == 0
     # Some sample fallbacks have confidence < 0.5 or empty destination and are
     # filtered by the quality gate (route_closure=0.0, liquidity_forecast=0.45,
-    # agent_swarm_formation=0.0) — skipped + written must sum to asked.
-    assert result.skipped_questions + result.written_navigation_signals == 30
+    # agent_swarm_formation=0.0) — skipped + written must sum to asked, plus the
+    # one disabled queue entry (reflexivity_agent), which is also counted as skipped.
+    assert result.skipped_questions + result.written_navigation_signals == 31
